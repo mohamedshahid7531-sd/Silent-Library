@@ -7,9 +7,7 @@ from pycaw.pycaw import IAudioEndpointVolume, IMMDeviceEnumerator, AudioUtilitie
 from comtypes import CoCreateInstance, CLSCTX_ALL, GUID, CoInitialize
 from ctypes import cast, POINTER, windll
 
-# ---------------------------------------------------------
-# 1. CORE ENGINE FUNCTIONS 
-# ---------------------------------------------------------
+# core hardware bindings
 CLSID_MMDeviceEnumerator = GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
 
 def get_volume_control():
@@ -21,7 +19,7 @@ def get_volume_control():
 
 def get_room_loudness():
     try:
-        # Takes a tiny 0.2-second audio snapshot to calculate decibel levels
+        # 0.2s quick audio sample for calculation
         recording = sd.rec(int(0.2 * 44100), samplerate=44100, channels=1, dtype='float32')
         sd.wait()
         return np.linalg.norm(recording) * 10
@@ -36,15 +34,13 @@ def get_environment_profile(room_noise):
     else: return 4, 0.85, "Heavy Market"
 
 def ask_user_override(allowed_max, intended_vol):
-    # Triggers a native Windows popup asking for permission
+    # win32 api call for native confirmation dialog
     response = windll.user32.MessageBoxW(0, 
         f"Quiet Zone Detected!\nSafe limit is {allowed_max}%.\n\nOverride to {intended_vol}%?", 
         "Override Request", 0x24)
     return response == 6  
 
-# ---------------------------------------------------------
-# 2. THE VISUAL DASHBOARD
-# ---------------------------------------------------------
+# user interface dashboard
 class SilentLibraryApp(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -56,7 +52,7 @@ class SilentLibraryApp(ctk.CTk):
         
         self.engine_running = False
 
-        # --- UI Layout ---
+        # ui elements placement
         self.title_label = ctk.CTkLabel(self, text="SILENT LIBRARY", font=("Arial", 24, "bold"))
         self.title_label.pack(pady=(20, 10))
 
@@ -75,13 +71,11 @@ class SilentLibraryApp(ctk.CTk):
 
     def toggle_engine(self):
         if not self.engine_running:
-            # Turn ON the engine
             self.engine_running = True
             self.toggle_btn.configure(text="STOP ENGINE", fg_color="darkred", hover_color="red")
             self.status_label.configure(text="Engine Status: ACTIVE", text_color="green")
             threading.Thread(target=self.run_background_engine, daemon=True).start()
         else:
-            # Turn OFF the engine
             self.engine_running = False
             self.toggle_btn.configure(text="START ENGINE", fg_color="green", hover_color="darkgreen")
             self.status_label.configure(text="Engine Status: OFFLINE", text_color="gray")
@@ -100,12 +94,17 @@ class SilentLibraryApp(ctk.CTk):
         user_override_active = False 
 
         while self.engine_running:
-            # EDGE CASE: Bluetooth Earbuds Bypass (Safe to keep, no logic loops)
+            # hardware bypass
             try:
                 active_device = AudioUtilities.GetSpeakers()
-                device_name = active_device.FriendlyName.lower()
+                device_id = active_device.id.upper() if active_device.id else ""
+                device_name = active_device.FriendlyName.lower() if active_device.FriendlyName else ""
                 
-                if any(x in device_name for x in ["bluetooth", "headphones", "headset", "wireless"]):
+                # checks windows system bus path directly to catch any active bt device
+                is_bluetooth = "BTHENUM" in device_id
+                is_headphone = any(x in device_name for x in ["headphones", "headset", "airbass", "boult"])
+
+                if is_bluetooth or is_headphone:
                     self.zone_label.configure(text="Zone: Private Listening Device")
                     self.vol_label.configure(text="Engine Paused (Safe)")
                     time.sleep(2)
@@ -122,7 +121,7 @@ class SilentLibraryApp(ctk.CTk):
             rounded_current = round(current_volume, 2)
             rounded_last = round(last_volume, 2)
 
-            # INTERACTION 1: Reactive Check (If you manually slide volume up)
+            # path A: when user manually dragged slider up
             if rounded_current > rounded_last:
                 intended_percent = int(current_volume * 100)
                 room_noise = get_room_loudness()
@@ -138,7 +137,7 @@ class SilentLibraryApp(ctk.CTk):
                         current_volume = max_allowed
                         user_override_active = False
 
-            # INTERACTION 2: Proactive Check (Every 60 seconds)
+            # path B: regular proactive check (every 60s)
             elif iteration_count >= 30:
                 iteration_count = 0  
                 room_noise = get_room_loudness()
@@ -155,7 +154,7 @@ class SilentLibraryApp(ctk.CTk):
                         user_override_active = False
 
             last_volume = current_volume
-            time.sleep(2) # Sleeps for 2 seconds to keep CPU usage at 0%
+            time.sleep(2)
 
 if __name__ == "__main__":
     app = SilentLibraryApp()
